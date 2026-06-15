@@ -107,6 +107,42 @@ export class CameraControls {
     this.notifyChange();
   }
 
+  turnTo(target: { azimuth?: number; elevation?: number; distance?: number }, animateMs = 500): void {
+    const startAzimuth = this.azimuth;
+    const startElevation = this.elevation;
+    const startDistance = this.distance;
+    const endAzimuth = target.azimuth ?? startAzimuth;
+    const endElevation = target.elevation ?? startElevation;
+    const endDistance = target.distance ?? startDistance;
+
+    let deltaAz = endAzimuth - startAzimuth;
+    while (deltaAz > Math.PI) deltaAz -= Math.PI * 2;
+    while (deltaAz < -Math.PI) deltaAz += Math.PI * 2;
+
+    const startTime = performance.now();
+
+    const animate = () => {
+      const now = performance.now();
+      const t = Math.min(1, (now - startTime) / animateMs);
+      const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+
+      this.azimuth = startAzimuth + deltaAz * ease;
+      this.elevation = startElevation + (endElevation - startElevation) * ease;
+      this.distance = startDistance + (endDistance - startDistance) * ease;
+
+      this.elevation = Math.max(this.minElevation, Math.min(this.maxElevation, this.elevation));
+      this.distance = Math.max(this.minDistance, Math.min(this.maxDistance, this.distance));
+
+      this.updateCamera();
+      this.notifyChange();
+
+      if (t < 1) {
+        requestAnimationFrame(animate);
+      }
+    };
+    requestAnimationFrame(animate);
+  }
+
   private bindEvents(): void {
     const el = this.domElement;
 
