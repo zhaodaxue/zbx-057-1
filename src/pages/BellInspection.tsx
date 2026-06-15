@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import {
   Download,
@@ -17,44 +17,28 @@ import {
   type BellMeshData,
   type InspectionMode,
 } from "@/lib/bellMesh";
-import { CameraControls, type CameraState } from "@/lib/cameraControls";
-import {
-  QuadrantPicker,
-  type FacePickResult,
-} from "@/lib/quadrantPicker";
+import { CameraControls } from "@/lib/cameraControls";
+import { QuadrantPicker, type FacePickResult } from "@/lib/quadrantPicker";
 import {
   COLOR_HEX,
   DEFAULT_THRESHOLDS,
   type ThicknessColorCategory,
 } from "@/lib/thicknessColorMap";
 import {
-  getQuadrantStats,
-  isInspectionPassed,
   buildExportData,
   exportToJSON,
-  getRedQuadrants,
   type QuadrantStats,
 } from "@/lib/inspectionResult";
-
-const MAX_PICK_HISTORY = 5;
+import {
+  useInspectionSession,
+  MAX_PICK_HISTORY,
+} from "@/lib/inspectionSession";
 
 const CATEGORY_LABEL: Record<ThicknessColorCategory, string> = {
   red: "红色 — 不合格",
   yellow: "黄色 — 待观察",
   green: "绿色 — 合格",
 };
-
-const QUADRANT_FRONT_AZIMUTH: Record<QuadrantId, number> = {
-  1: -Math.PI / 4,
-  2: -(3 * Math.PI) / 4,
-  3: (3 * Math.PI) / 4,
-  4: Math.PI / 4,
-};
-
-interface ActiveFilter {
-  quadrant: QuadrantId;
-  category: ThicknessColorCategory;
-}
 
 export default function BellInspection() {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -63,36 +47,8 @@ export default function BellInspection() {
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<CameraControls | null>(null);
   const pickerRef = useRef<QuadrantPicker | null>(null);
-  const bellDataRef = useRef<BellMeshData | null>(null);
   const animationFrameRef = useRef<number>(0);
-
-  const [selectedQuadrant, setSelectedQuadrant] = useState<QuadrantId | null>(null);
-  const [quadrantStats, setQuadrantStats] = useState<Record<QuadrantId, QuadrantStats> | null>(
-    null
-  );
-  const [cameraState, setCameraState] = useState<CameraState | null>(null);
-  const [zoomRatio, setZoomRatio] = useState<number>(1);
-  const [passed, setPassed] = useState<boolean>(false);
-  const [redQuadrants, setRedQuadrants] = useState<
-    { quadrant: QuadrantId; redCount: number }[]
-  >([]);
-  const [inspectionMode, setInspectionMode] = useState<InspectionMode>("pass");
-
-  const [pickHistory, setPickHistory] = useState<FacePickResult[]>([]);
-  const [toast, setToast] = useState<{ text: string; type: "info" | "warn" } | null>(null);
-  const [activeFilter, setActiveFilter] = useState<ActiveFilter | null>(null);
-
-  const toastTimerRef = useRef<number | null>(null);
-
-  const showToast = (text: string, type: "info" | "warn" = "info") => {
-    setToast({ text, type });
-    if (toastTimerRef.current) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-    }, 2200);
-  };
+  const session = useInspectionSession();
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -171,84 +127,44 @@ export default function BellInspection() {
       maxElevation: Math.PI / 2 - 0.2,
     });
     controlsRef.current = controls;
+    useInspectionSession.getState().setCamera(controls);
 
-    setCameraState(controls.getState());
-    setZoomRatio(controls.getZoomRatio());
-
-    controls.setStateChangeCallback(() => {
-      setCameraState(controls.getState());
-      setZoomRatio(controls.getZoomRatio());
-    });
-
-    const clearAllDerivedState = () => {
-      setPickHistory([]);
-      setActiveFilter(null);
+    const disposeBellMesh = (data: BellMeshData) => {
+      const oldGroup = data.group;
+      oldGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          const mat = obj.material as THREE.Material | THREE.Material[];
+          if (Array.isArray(mat)) {
+            mat.forEach((m) => m.dispose());
+          } else {
+            mat.dispose();
+          }
+        }
+      });
+      scene.remove(oldGroup);
     };
 
-    const rebuildBellMesh = (mode: InspectionMode) => {
+    const rebuildBellMesh = (mode: InspectionMode): BellMeshData => {
       if (pickerRef.current) {
         pickerRef.current.dispose();
         pickerRef.current = null;
+        useInspectionSession.getState().setPicker(null);
       }
-      if (bellDataRef.current) {
-        const oldGroup = bellDataRef.current.group;
-        oldGroup.traverse((obj) => {
-          if (obj instanceof THREE.Mesh) {
-            obj.geometry.dispose();
-            const mat = obj.material as THREE.Material | THREE.Material[];
-            if (Array.isArray(mat)) {
-              mat.forEach((m) => m.dispose());
-            } else {
-              mat.dispose();
-            }
-          }
-        });
-        scene.remove(oldGroup);
-        bellDataRef.current = null;
-      }
-
-      clearAllDerivedState();
-      setSelectedQuadrant(null);
 
       const bellData = createBellMesh(mode);
       bellData.group.position.y = 0.5;
       scene.add(bellData.group);
-      bellDataRef.current = bellData;
-
-      const stats = getQuadrantStats(bellData);
-      setQuadrantStats(stats);
-      setPassed(isInspectionPassed(stats));
-      setRedQuadrants(getRedQuadrants(stats));
 
       const picker = new QuadrantPicker(scene, camera, renderer.domElement, bellData);
       pickerRef.current = picker;
+      useInspectionSession.getState().setPicker(picker);
 
-      picker.setCallbacks({
-        onQuadrantSelect: (quadrant) => {
-          setSelectedQuadrant(quadrant);
-          setActiveFilter(null);
-          if (quadrant !== null) {
-            setPickHistory((prev) => prev);
-          }
-        },
-        onFacePick: (result) => {
-          picker.showPickHighlight(result);
-          setPickHistory((prev) => {
-            const filtered = prev.filter((p) => p.id !== result.id);
-            const next = [result, ...filtered].slice(0, MAX_PICK_HISTORY);
-            for (let i = MAX_PICK_HISTORY; i < filtered.length; i++) {
-              picker.removePickHighlight(filtered[i].id);
-            }
-            return next;
-          });
-        },
-        onPickNoQuadrant: () => {
-          showToast("请先选择一个象限", "warn");
-        },
-      });
+      return bellData;
     };
 
-    rebuildBellMesh(inspectionMode);
+    useInspectionSession.getState().setMeshRebuilder(rebuildBellMesh, disposeBellMesh);
+    useInspectionSession.getState().setInspectionMode("pass");
 
     const animate = () => {
       animationFrameRef.current = requestAnimationFrame(animate);
@@ -273,150 +189,33 @@ export default function BellInspection() {
         pickerRef.current.dispose();
       }
       controls.dispose();
-      if (bellDataRef.current) {
-        const oldGroup = bellDataRef.current.group;
-        oldGroup.traverse((obj) => {
-          if (obj instanceof THREE.Mesh) {
-            obj.geometry.dispose();
-            const mat = obj.material as THREE.Material | THREE.Material[];
-            if (Array.isArray(mat)) {
-              mat.forEach((m) => m.dispose());
-            } else {
-              mat.dispose();
-            }
-          }
-        });
-        scene.remove(oldGroup);
+      const sess = useInspectionSession.getState();
+      sess.setPicker(null);
+      sess.setCamera(null);
+      sess.setMeshRebuilder(null, null);
+      const bellData = sess.bellMeshData;
+      if (bellData) {
+        disposeBellMesh(bellData);
       }
+      sess._clearToastTimer();
       renderer.dispose();
       if (containerRef.current && renderer.domElement) {
         containerRef.current.removeChild(renderer.domElement);
       }
-      if (toastTimerRef.current) {
-        window.clearTimeout(toastTimerRef.current);
-      }
     };
-
-    (window as unknown as { __rebuildBellMesh: (mode: InspectionMode) => void }).__rebuildBellMesh =
-      rebuildBellMesh;
 
     return cleanup;
   }, []);
 
-  useEffect(() => {
-    const fn = (window as unknown as { __rebuildBellMesh?: (mode: InspectionMode) => void })
-      .__rebuildBellMesh;
-    if (fn) {
-      fn(inspectionMode);
-    }
-  }, [inspectionMode]);
-
-  const handleQuadrantClick = (quadrant: QuadrantId) => {
-    if (pickerRef.current) {
-      const current = pickerRef.current.getSelectedQuadrant();
-      if (current === quadrant) {
-        pickerRef.current.selectQuadrant(null);
-      } else {
-        pickerRef.current.selectQuadrant(quadrant);
-      }
-      setActiveFilter(null);
-    }
-  };
-
-  const handleCategoryCountClick = (
-    e: React.MouseEvent,
-    quadrant: QuadrantId,
-    category: ThicknessColorCategory
-  ) => {
-    e.stopPropagation();
-    if (!pickerRef.current) return;
-    if (!quadrantStats) return;
-    const count = quadrantStats[quadrant][category];
-    if (count === 0) {
-      showToast("该色级面片数量为 0", "info");
-      return;
-    }
-
-    if (
-      activeFilter &&
-      activeFilter.quadrant === quadrant &&
-      activeFilter.category === category
-    ) {
-      pickerRef.current.setCategoryFilter(quadrant, null);
-      setActiveFilter(null);
-      showToast("已取消色级过滤", "info");
-      return;
-    }
-
-    pickerRef.current.setCategoryFilter(quadrant, category);
-    setActiveFilter({ quadrant, category });
-    const label = { red: "红色", yellow: "黄色", green: "绿色" }[category];
-    showToast(`仅高亮 ${QUADRANT_ROMAN[quadrant]} ${label} 面片`, "info");
-  };
-
-  const handleAlertClick = (quadrant: QuadrantId) => {
-    if (!pickerRef.current || !controlsRef.current) return;
-
-    pickerRef.current.setCategoryFilter(quadrant, "red");
-    setActiveFilter({ quadrant, category: "red" });
-
-    const azimuth = QUADRANT_FRONT_AZIMUTH[quadrant];
-    controlsRef.current.turnTo(
-      { azimuth, elevation: Math.PI / 5, distance: 8 },
-      600
-    );
-  };
-
-  const handlePickRecordClick = (pick: FacePickResult) => {
-    if (!pickerRef.current || !controlsRef.current) return;
-
-    const currentQ = pickerRef.current.getSelectedQuadrant();
-    if (currentQ !== pick.quadrant) {
-      pickerRef.current.selectQuadrant(pick.quadrant);
-    }
-    if (activeFilter && activeFilter.quadrant === pick.quadrant) {
-      pickerRef.current.setCategoryFilter(pick.quadrant, null);
-      setActiveFilter(null);
-    }
-    pickerRef.current.showPickHighlight(pick);
-
-    const azimuth = QUADRANT_FRONT_AZIMUTH[pick.quadrant];
-    controlsRef.current.turnTo(
-      { azimuth, elevation: Math.PI / 5, distance: 8 },
-      500
-    );
-  };
-
-  const handlePickRecordRemove = (e: React.MouseEvent, id: string) => {
-    e.stopPropagation();
-    if (pickerRef.current) {
-      pickerRef.current.removePickHighlight(id);
-    }
-    setPickHistory((prev) => prev.filter((p) => p.id !== id));
-  };
-
-  const handleClearAllPicks = () => {
-    if (pickerRef.current) {
-      pickerRef.current.clearAllPickHighlights();
-    }
-    setPickHistory([]);
-  };
-
-  const handleReset = () => {
-    if (controlsRef.current) {
-      controlsRef.current.reset();
-    }
-  };
-
   const handleExport = () => {
-    if (!controlsRef.current || !quadrantStats) return;
+    if (!session.cameraState || !session.quadrantStats) return;
     const exportData = buildExportData(
-      controlsRef.current.getState(),
-      controlsRef.current.getZoomRatio(),
-      quadrantStats
+      session.cameraState,
+      session.zoomRatio,
+      session.quadrantStats as Record<QuadrantId, QuadrantStats>
     );
     exportToJSON(exportData);
-    showToast("已导出 JSON 报告", "info");
+    session.showToast("已导出 JSON 报告", "info");
   };
 
   const formatAngle = (rad: number) => {
@@ -430,20 +229,20 @@ export default function BellInspection() {
         className="flex-1 relative cursor-grab active:cursor-grabbing"
       />
 
-      {toast && (
+      {session.toast && (
         <div
           className={`absolute top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg shadow-xl text-sm flex items-center gap-2 transition-all ${
-            toast.type === "warn"
+            session.toast.type === "warn"
               ? "bg-[#3a2020] border border-[#ff6666] text-[#ffaaaa]"
               : "bg-[#203040] border border-[#5a80ff] text-[#a0c0ff]"
           }`}
         >
-          {toast.type === "warn" ? (
+          {session.toast.type === "warn" ? (
             <AlertTriangle size={16} />
           ) : (
             <Info size={16} />
           )}
-          {toast.text}
+          {session.toast.text}
         </div>
       )}
 
@@ -453,9 +252,9 @@ export default function BellInspection() {
           <p className="text-xs text-[#8892b0] mt-1">传统铸钟工坊检修间</p>
           <div className="mt-3 flex rounded-lg overflow-hidden border border-[#2a2a5a]">
             <button
-              onClick={() => setInspectionMode("pass")}
+              onClick={() => session.setInspectionMode("pass")}
               className={`flex-1 py-1.5 text-xs font-medium transition-colors ${
-                inspectionMode === "pass"
+                session.inspectionMode === "pass"
                   ? "bg-green-700 text-white"
                   : "bg-[#1a1a3a] text-[#8892b0] hover:bg-[#252550]"
               }`}
@@ -463,9 +262,9 @@ export default function BellInspection() {
               ✓ 合格场景
             </button>
             <button
-              onClick={() => setInspectionMode("defect")}
+              onClick={() => session.setInspectionMode("defect")}
               className={`flex-1 py-1.5 text-xs font-medium transition-colors ${
-                inspectionMode === "defect"
+                session.inspectionMode === "defect"
                   ? "bg-red-700 text-white"
                   : "bg-[#1a1a3a] text-[#8892b0] hover:bg-[#252550]"
               }`}
@@ -494,14 +293,9 @@ export default function BellInspection() {
           <div className="p-4 border-b border-[#2a2a5a]">
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-sm font-semibold text-[#a0a0c0]">四象限列表</h2>
-              {activeFilter && (
+              {session.activeFilter && (
                 <button
-                  onClick={() => {
-                    if (pickerRef.current) {
-                      pickerRef.current.setCategoryFilter(activeFilter.quadrant, null);
-                      setActiveFilter(null);
-                    }
-                  }}
+                  onClick={() => session.clearCategoryFilter()}
                   className="text-[10px] text-[#ff8866] hover:text-[#ffaaaa] underline-offset-2 hover:underline"
                 >
                   清除过滤
@@ -510,16 +304,16 @@ export default function BellInspection() {
             </div>
             <div className="space-y-2">
               {([1, 2, 3, 4] as QuadrantId[]).map((q) => {
-                const stats = quadrantStats?.[q];
-                const isSelected = selectedQuadrant === q;
+                const stats = session.quadrantStats?.[q];
+                const isSelected = session.selectedQuadrant === q;
                 const hasRed = stats && stats.red > 0;
                 const filterActive =
-                  activeFilter && activeFilter.quadrant === q;
+                  session.activeFilter && session.activeFilter.quadrant === q;
 
                 return (
                   <div
                     key={q}
-                    onClick={() => handleQuadrantClick(q)}
+                    onClick={() => session.toggleQuadrantSelection(q)}
                     className={`w-full p-3 rounded-lg cursor-pointer transition-all ${
                       isSelected
                         ? "bg-[#3a50a0] border-2 border-[#5a80ff]"
@@ -541,12 +335,15 @@ export default function BellInspection() {
                         {(["red", "yellow", "green"] as ThicknessColorCategory[]).map(
                           (cat) => {
                             const isActiveFilter =
-                              filterActive && activeFilter!.category === cat;
+                              filterActive && session.activeFilter!.category === cat;
                             const count = stats[cat];
                             return (
                               <button
                                 key={cat}
-                                onClick={(e) => handleCategoryCountClick(e, q, cat)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  session.toggleCategoryFilter(q, cat);
+                                }}
                                 className={`flex-1 py-1 px-1.5 rounded text-[11px] font-medium transition-all flex items-center justify-center gap-1 ${
                                   isActiveFilter
                                     ? "ring-2 ring-white/80 scale-[1.03]"
@@ -607,7 +404,7 @@ export default function BellInspection() {
             </div>
           </div>
 
-          {redQuadrants.length > 0 && (
+          {session.redQuadrants.length > 0 && (
             <div className="p-4 border-b border-[#2a2a5a]">
               <h2 className="text-sm font-semibold text-[#ff6666] mb-3 flex items-center gap-2">
                 <AlertTriangle size={14} />
@@ -617,10 +414,10 @@ export default function BellInspection() {
                 </span>
               </h2>
               <div className="space-y-1.5">
-                {redQuadrants.map(({ quadrant, redCount }) => (
+                {session.redQuadrants.map(({ quadrant, redCount }) => (
                   <button
                     key={quadrant}
-                    onClick={() => handleAlertClick(quadrant)}
+                    onClick={() => session.locateAlertQuadrant(quadrant)}
                     className="w-full flex justify-between items-center text-xs text-[#c0c0e0] bg-[#2a1a1a] hover:bg-[#3a2020] border border-[#ff666644] hover:border-[#ff666688] rounded px-3 py-2 transition-all group"
                   >
                     <span className="flex items-center gap-2">
@@ -643,12 +440,12 @@ export default function BellInspection() {
                 <Search size={14} />
                 点查记录
                 <span className="text-[10px] text-[#668899] font-normal">
-                  {pickHistory.length}/{MAX_PICK_HISTORY}
+                  {session.pickHistory.length}/{MAX_PICK_HISTORY}
                 </span>
               </h2>
-              {pickHistory.length > 0 && (
+              {session.pickHistory.length > 0 && (
                 <button
-                  onClick={handleClearAllPicks}
+                  onClick={() => session.clearAllPickRecords()}
                   className="text-[10px] text-[#ff8866] hover:text-[#ffaaaa]"
                 >
                   清空
@@ -656,7 +453,7 @@ export default function BellInspection() {
               )}
             </div>
 
-            {pickHistory.length === 0 ? (
+            {session.pickHistory.length === 0 ? (
               <div className="text-[11px] text-[#556677] text-center py-4 border border-dashed border-[#2a2a5a] rounded">
                 选中象限后，在 3D 钟体上点击面片
                 <br />
@@ -664,10 +461,10 @@ export default function BellInspection() {
               </div>
             ) : (
               <div className="space-y-2">
-                {pickHistory.map((pick, idx) => (
+                {session.pickHistory.map((pick: FacePickResult, idx: number) => (
                   <button
                     key={pick.id}
-                    onClick={() => handlePickRecordClick(pick)}
+                    onClick={() => session.replayPickRecord(pick)}
                     className={`w-full text-left p-2.5 rounded border transition-all relative group ${
                       idx === 0
                         ? "bg-[#203040] border-[#5a80ff88]"
@@ -676,7 +473,7 @@ export default function BellInspection() {
                   >
                     <div className="flex items-center justify-between pr-6">
                       <span className="text-xs text-[#8892b0]">
-                        #{pickHistory.length - idx}
+                        #{session.pickHistory.length - idx}
                       </span>
                       <span
                         className="text-[11px] px-2 py-0.5 rounded-full font-medium"
@@ -702,7 +499,10 @@ export default function BellInspection() {
                       </span>
                     </div>
                     <button
-                      onClick={(e) => handlePickRecordRemove(e, pick.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        session.removePickRecord(pick.id);
+                      }}
                       className="absolute top-1.5 right-1.5 p-0.5 rounded text-[#556677] hover:text-[#ff8888] hover:bg-[#2a2a5a] opacity-0 group-hover:opacity-100 transition-opacity"
                       title="移除记录"
                     >
@@ -720,19 +520,19 @@ export default function BellInspection() {
               <div className="bg-[#1a1a3a] rounded p-2">
                 <div className="text-[10px] text-[#8892b0]">方位角</div>
                 <div className="text-sm font-mono text-[#c0c0e0]">
-                  {cameraState ? formatAngle(cameraState.azimuth) : "—"}
+                  {session.cameraState ? formatAngle(session.cameraState.azimuth) : "—"}
                 </div>
               </div>
               <div className="bg-[#1a1a3a] rounded p-2">
                 <div className="text-[10px] text-[#8892b0]">俯仰角</div>
                 <div className="text-sm font-mono text-[#c0c0e0]">
-                  {cameraState ? formatAngle(cameraState.elevation) : "—"}
+                  {session.cameraState ? formatAngle(session.cameraState.elevation) : "—"}
                 </div>
               </div>
               <div className="bg-[#1a1a3a] rounded p-2">
                 <div className="text-[10px] text-[#8892b0]">缩放比</div>
                 <div className="text-sm font-mono text-[#c0c0e0]">
-                  {zoomRatio.toFixed(2)}x
+                  {session.zoomRatio.toFixed(2)}x
                 </div>
               </div>
             </div>
@@ -741,7 +541,7 @@ export default function BellInspection() {
 
         <div className="p-4 space-y-2 border-t border-[#2a2a5a]">
           <button
-            onClick={handleReset}
+            onClick={() => session.resetCamera()}
             className="w-full py-2 px-4 bg-[#2a2a5a] hover:bg-[#3a3a7a] text-[#c0c0e0] rounded-lg text-sm flex items-center justify-center gap-2 transition-colors"
           >
             <RotateCcw size={16} />
@@ -750,17 +550,13 @@ export default function BellInspection() {
 
           <div className="flex gap-2">
             <button
-              onClick={() =>
-                controlsRef.current?.rotateAzimuth((5 * Math.PI) / 180)
-              }
+              onClick={() => session.rotateCameraAzimuth((5 * Math.PI) / 180)}
               className="flex-1 py-2 px-3 bg-[#2a2a5a] hover:bg-[#3a3a7a] text-[#c0c0e0] rounded-lg text-sm transition-colors"
             >
               ← A
             </button>
             <button
-              onClick={() =>
-                controlsRef.current?.rotateAzimuth((-5 * Math.PI) / 180)
-              }
+              onClick={() => session.rotateCameraAzimuth((-5 * Math.PI) / 180)}
               className="flex-1 py-2 px-3 bg-[#2a2a5a] hover:bg-[#3a3a7a] text-[#c0c0e0] rounded-lg text-sm transition-colors"
             >
               D →
@@ -769,18 +565,18 @@ export default function BellInspection() {
 
           <button
             onClick={handleExport}
-            disabled={!passed}
+            disabled={!session.passed}
             className={`w-full py-3 px-4 rounded-lg text-sm font-semibold flex items-center justify-center gap-2 transition-all ${
-              passed
+              session.passed
                 ? "bg-green-600 hover:bg-green-500 text-white cursor-pointer"
                 : "bg-[#2a2a5a] text-[#555577] cursor-not-allowed"
             }`}
           >
             <Download size={18} />
-            {passed ? "检视通过 · 导出 JSON" : "检视未通过"}
+            {session.passed ? "检视通过 · 导出 JSON" : "检视未通过"}
           </button>
 
-          {!passed && (
+          {!session.passed && (
             <p className="text-[10px] text-[#ff6666] text-center">
               四象限均无红色面片时方可导出
             </p>

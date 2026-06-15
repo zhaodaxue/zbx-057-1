@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { useInspectionSession } from "./inspectionSession";
 
 export interface CameraState {
   azimuth: number;
@@ -44,8 +45,6 @@ export class CameraControls {
   private previousMouseX = 0;
   private previousMouseY = 0;
 
-  private onStateChange?: () => void;
-
   constructor(
     camera: THREE.PerspectiveCamera,
     domElement: HTMLElement,
@@ -73,10 +72,7 @@ export class CameraControls {
 
     this.bindEvents();
     this.updateCamera();
-  }
-
-  setStateChangeCallback(callback: () => void): void {
-    this.onStateChange = callback;
+    this.syncToSession();
   }
 
   getState(): CameraState {
@@ -96,7 +92,7 @@ export class CameraControls {
   rotateAzimuth(delta: number): void {
     this.azimuth += delta;
     this.updateCamera();
-    this.notifyChange();
+    this.syncToSession();
   }
 
   reset(): void {
@@ -104,7 +100,7 @@ export class CameraControls {
     this.azimuth = this.initialAzimuth;
     this.elevation = this.initialElevation;
     this.updateCamera();
-    this.notifyChange();
+    this.syncToSession();
   }
 
   turnTo(target: { azimuth?: number; elevation?: number; distance?: number }, animateMs = 500): void {
@@ -134,13 +130,20 @@ export class CameraControls {
       this.distance = Math.max(this.minDistance, Math.min(this.maxDistance, this.distance));
 
       this.updateCamera();
-      this.notifyChange();
+      this.syncToSession();
 
       if (t < 1) {
         requestAnimationFrame(animate);
       }
     };
     requestAnimationFrame(animate);
+  }
+
+  private syncToSession(): void {
+    const sess = useInspectionSession.getState();
+    if (sess._camera === this || sess._camera === null) {
+      sess.updateCameraState();
+    }
   }
 
   private bindEvents(): void {
@@ -177,7 +180,7 @@ export class CameraControls {
     this.previousMouseY = e.clientY;
 
     this.updateCamera();
-    this.notifyChange();
+    this.syncToSession();
   };
 
   private onMouseUp = (): void => {
@@ -194,7 +197,7 @@ export class CameraControls {
     this.distance = Math.max(this.minDistance, Math.min(this.maxDistance, this.distance));
 
     this.updateCamera();
-    this.notifyChange();
+    this.syncToSession();
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -212,12 +215,6 @@ export class CameraControls {
 
     this.camera.position.set(x, y, z);
     this.camera.lookAt(this.target);
-  }
-
-  private notifyChange(): void {
-    if (this.onStateChange) {
-      this.onStateChange();
-    }
   }
 
   dispose(): void {

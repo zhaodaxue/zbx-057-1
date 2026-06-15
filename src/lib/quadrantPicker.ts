@@ -6,6 +6,7 @@ import {
   COLOR_MAP,
   type ThicknessColorCategory,
 } from "./thicknessColorMap";
+import { useInspectionSession } from "./inspectionSession";
 
 export interface FacePickResult {
   id: string;
@@ -35,10 +36,6 @@ export class QuadrantPicker {
 
   private pickHighlights: Map<string, THREE.LineSegments> = new Map();
 
-  private onQuadrantSelect?: (quadrant: QuadrantId | null) => void;
-  private onFacePick?: (result: FacePickResult) => void;
-  private onPickNoQuadrant?: () => void;
-
   private clickDownPos: { x: number; y: number } | null = null;
   private readonly DRAG_THRESHOLD = 4;
 
@@ -61,16 +58,6 @@ export class QuadrantPicker {
     this.bindEvents();
   }
 
-  setCallbacks(callbacks: {
-    onQuadrantSelect?: (quadrant: QuadrantId | null) => void;
-    onFacePick?: (result: FacePickResult) => void;
-    onPickNoQuadrant?: () => void;
-  }): void {
-    this.onQuadrantSelect = callbacks.onQuadrantSelect;
-    this.onFacePick = callbacks.onFacePick;
-    this.onPickNoQuadrant = callbacks.onPickNoQuadrant;
-  }
-
   getSelectedQuadrant(): QuadrantId | null {
     return this.selectedQuadrant;
   }
@@ -90,16 +77,12 @@ export class QuadrantPicker {
       this.showHighlight(quadrant);
     }
 
-    this.clearCategoryFilter();
+    this.clearCategoryFilterInternal();
     this.clearAllPickHighlights();
-
-    if (this.onQuadrantSelect) {
-      this.onQuadrantSelect(quadrant);
-    }
   }
 
   setCategoryFilter(quadrant: QuadrantId, category: ThicknessColorCategory | null): void {
-    this.clearCategoryFilter();
+    this.clearCategoryFilterInternal();
 
     if (category === null) {
       this.categoryFilter = null;
@@ -115,9 +98,6 @@ export class QuadrantPicker {
       }
       this.selectedQuadrant = quadrant;
       this.showHighlight(quadrant);
-      if (this.onQuadrantSelect) {
-        this.onQuadrantSelect(quadrant);
-      }
     }
 
     this.applyCategoryFilterVisual(quadrant, category);
@@ -193,7 +173,7 @@ export class QuadrantPicker {
     this.selectedQuadrant = null;
     this.categoryFilter = null;
     this.clearAllPickHighlights();
-    this.clearCategoryFilter();
+    this.clearCategoryFilterInternal();
 
     for (const [, mesh] of this.highlightMeshes) {
       mesh.visible = false;
@@ -311,7 +291,6 @@ export class QuadrantPicker {
 
       const colorHex = COLOR_MAP[category];
       const overlayGeo = colorGeo.clone();
-      const n = overlayGeo.attributes.position.count / 3;
       const colors = new Float32Array(overlayGeo.attributes.position.count * 3);
       const c = new THREE.Color(colorHex);
       for (let i = 0; i < overlayGeo.attributes.position.count; i++) {
@@ -367,7 +346,7 @@ export class QuadrantPicker {
     if (hl) hl.visible = false;
   }
 
-  private clearCategoryFilter(): void {
+  private clearCategoryFilterInternal(): void {
     this.disposeFilterMeshes();
     if (this.selectedQuadrant !== null) {
       const hl = this.highlightMeshes.get(this.selectedQuadrant);
@@ -434,7 +413,8 @@ export class QuadrantPicker {
     const intersects = this.raycaster.intersectObjects(quadrantMeshes, false);
 
     if (intersects.length === 0) {
-      this.selectQuadrant(null);
+      const sess = useInspectionSession.getState();
+      sess.selectQuadrant(null);
       return;
     }
 
@@ -443,14 +423,16 @@ export class QuadrantPicker {
     const quadrantId = this.getQuadrantFromMesh(mesh);
     if (quadrantId === null) return;
 
-    if (this.selectedQuadrant === null) {
-      this.onPickNoQuadrant?.();
-      this.selectQuadrant(quadrantId);
+    const sess = useInspectionSession.getState();
+
+    if (sess.selectedQuadrant === null) {
+      sess.notifyPickNoQuadrant();
+      sess.selectQuadrant(quadrantId);
       return;
     }
 
-    if (this.selectedQuadrant !== quadrantId) {
-      this.selectQuadrant(quadrantId);
+    if (sess.selectedQuadrant !== quadrantId) {
+      sess.selectQuadrant(quadrantId);
       return;
     }
 
@@ -471,7 +453,7 @@ export class QuadrantPicker {
       category: getThicknessCategory(meta.thickness),
     };
 
-    this.onFacePick?.(result);
+    sess.recordFacePick(result);
   };
 
   private getQuadrantFromMesh(mesh: THREE.Mesh): QuadrantId | null {
