@@ -2,6 +2,8 @@ import * as THREE from "three";
 
 export type QuadrantId = 1 | 2 | 3 | 4;
 
+export type InspectionMode = "pass" | "defect";
+
 export interface FaceMeta {
   quadrant: QuadrantId;
   thickness: number;
@@ -15,9 +17,11 @@ export interface QuadrantMeshData {
 export interface BellMeshData {
   group: THREE.Group;
   quadrants: Map<QuadrantId, QuadrantMeshData>;
+  mode: InspectionMode;
 }
 
-const THICKNESS_MIN = 5;
+const THICKNESS_MIN_PASS = 8.1;
+const THICKNESS_MIN_DEFECT = 5;
 const THICKNESS_MAX = 18;
 
 const BASE_COLOR = 0x8b7355;
@@ -27,23 +31,35 @@ function seededRandom(seed: number): number {
   return x - Math.floor(x);
 }
 
-function generateThickness(quadrant: QuadrantId, faceIndex: number, seedOffset: number): number {
+function generateThickness(
+  quadrant: QuadrantId,
+  faceIndex: number,
+  seedOffset: number,
+  mode: InspectionMode
+): number {
   const seed = quadrant * 10000 + faceIndex * 7 + seedOffset;
   const r1 = seededRandom(seed);
   const r2 = seededRandom(seed + 999);
   const noise = (r1 - 0.5) * 0.6 + (r2 - 0.5) * 0.4;
 
-  if (quadrant === 2 && faceIndex % 5 === 0) {
-    return 5.5 + seededRandom(seed + 100) * 2;
-  }
-  if (quadrant === 3 && faceIndex % 7 === 0) {
-    return 6.5 + seededRandom(seed + 200) * 1.2;
-  }
-  if (quadrant === 1 && faceIndex % 11 === 0) {
-    return 7.5 + seededRandom(seed + 300) * 0.8;
+  if (mode === "defect") {
+    if (quadrant === 2 && faceIndex % 5 === 0) {
+      return 5.5 + seededRandom(seed + 100) * 2;
+    }
+    if (quadrant === 3 && faceIndex % 7 === 0) {
+      return 6.5 + seededRandom(seed + 200) * 1.2;
+    }
+    if (quadrant === 1 && faceIndex % 11 === 0) {
+      return 7.5 + seededRandom(seed + 300) * 0.8;
+    }
+    if (quadrant === 4 && faceIndex % 13 === 0) {
+      return 7.2 + seededRandom(seed + 400) * 0.6;
+    }
+    return THICKNESS_MIN_DEFECT + (THICKNESS_MAX - THICKNESS_MIN_DEFECT) * (0.5 + noise);
   }
 
-  return THICKNESS_MIN + (THICKNESS_MAX - THICKNESS_MIN) * (0.5 + noise);
+  const minThick = THICKNESS_MIN_PASS;
+  return minThick + (THICKNESS_MAX - minThick) * (0.4 + noise * 0.6);
 }
 
 function createBellProfile(): THREE.Vector2[] {
@@ -72,7 +88,8 @@ function createBellProfile(): THREE.Vector2[] {
 function createQuadrantGeometry(
   profile: THREE.Vector2[],
   quadrant: QuadrantId,
-  segmentsX: number
+  segmentsX: number,
+  mode: InspectionMode
 ): { geometry: THREE.BufferGeometry; faceMetas: FaceMeta[] } {
   const angleStart = ((quadrant - 1) * Math.PI) / 2;
   const angleEnd = quadrant * Math.PI / 2;
@@ -109,13 +126,13 @@ function createQuadrantGeometry(
       indices.push(a, c, b);
       faceMetas.push({
         quadrant,
-        thickness: generateThickness(quadrant, faceMetas.length, seedOffset),
+        thickness: generateThickness(quadrant, faceMetas.length, seedOffset, mode),
       });
 
       indices.push(b, c, d);
       faceMetas.push({
         quadrant,
-        thickness: generateThickness(quadrant, faceMetas.length, seedOffset),
+        thickness: generateThickness(quadrant, faceMetas.length, seedOffset, mode),
       });
     }
   }
@@ -129,7 +146,7 @@ function createQuadrantGeometry(
   return { geometry, faceMetas };
 }
 
-export function createBellMesh(): BellMeshData {
+export function createBellMesh(mode: InspectionMode = "pass"): BellMeshData {
   const bellGroup = new THREE.Group();
   bellGroup.name = "bellGroup";
 
@@ -140,7 +157,7 @@ export function createBellMesh(): BellMeshData {
 
   for (let q = 1; q <= 4; q++) {
     const qid = q as QuadrantId;
-    const { geometry, faceMetas } = createQuadrantGeometry(profile, qid, segmentsX);
+    const { geometry, faceMetas } = createQuadrantGeometry(profile, qid, segmentsX, mode);
 
     const material = new THREE.MeshStandardMaterial({
       color: BASE_COLOR,
@@ -181,7 +198,7 @@ export function createBellMesh(): BellMeshData {
   top.position.y = 2 + 0.12;
   bellGroup.add(top);
 
-  return { group: bellGroup, quadrants };
+  return { group: bellGroup, quadrants, mode };
 }
 
 export function getQuadrantFaceCount(

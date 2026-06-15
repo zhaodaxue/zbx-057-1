@@ -7,6 +7,7 @@ import {
   QUADRANT_ROMAN,
   type QuadrantId,
   type BellMeshData,
+  type InspectionMode,
 } from "@/lib/bellMesh";
 import { CameraControls, type CameraState } from "@/lib/cameraControls";
 import { QuadrantPicker } from "@/lib/quadrantPicker";
@@ -40,6 +41,7 @@ export default function BellInspection() {
   const [redQuadrants, setRedQuadrants] = useState<
     { quadrant: QuadrantId; redCount: number }[]
   >([]);
+  const [inspectionMode, setInspectionMode] = useState<InspectionMode>("pass");
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -91,16 +93,6 @@ export default function BellInspection() {
     rimLight.position.set(0, 5, -5);
     scene.add(rimLight);
 
-    const bellData = createBellMesh();
-    bellData.group.position.y = 0.5;
-    scene.add(bellData.group);
-    bellDataRef.current = bellData;
-
-    const stats = getQuadrantStats(bellData);
-    setQuadrantStats(stats);
-    setPassed(isInspectionPassed(stats));
-    setRedQuadrants(getRedQuadrants(stats));
-
     const groundGeo = new THREE.CircleGeometry(8, 64);
     const groundMat = new THREE.MeshStandardMaterial({
       color: 0x2a2a4a,
@@ -137,12 +129,47 @@ export default function BellInspection() {
       setZoomRatio(controls.getZoomRatio());
     });
 
-    const picker = new QuadrantPicker(scene, camera, renderer.domElement, bellData);
-    pickerRef.current = picker;
+    const rebuildBellMesh = (mode: InspectionMode) => {
+      if (pickerRef.current) {
+        pickerRef.current.dispose();
+        pickerRef.current = null;
+      }
+      if (bellDataRef.current) {
+        const oldGroup = bellDataRef.current.group;
+        oldGroup.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.geometry.dispose();
+            const mat = obj.material as THREE.Material | THREE.Material[];
+            if (Array.isArray(mat)) {
+              mat.forEach((m) => m.dispose());
+            } else {
+              mat.dispose();
+            }
+          }
+        });
+        scene.remove(oldGroup);
+        bellDataRef.current = null;
+      }
+      setSelectedQuadrant(null);
 
-    picker.setOnSelectCallback((quadrant) => {
-      setSelectedQuadrant(quadrant);
-    });
+      const bellData = createBellMesh(mode);
+      bellData.group.position.y = 0.5;
+      scene.add(bellData.group);
+      bellDataRef.current = bellData;
+
+      const stats = getQuadrantStats(bellData);
+      setQuadrantStats(stats);
+      setPassed(isInspectionPassed(stats));
+      setRedQuadrants(getRedQuadrants(stats));
+
+      const picker = new QuadrantPicker(scene, camera, renderer.domElement, bellData);
+      pickerRef.current = picker;
+      picker.setOnSelectCallback((quadrant) => {
+        setSelectedQuadrant(quadrant);
+      });
+    };
+
+    rebuildBellMesh(inspectionMode);
 
     const animate = () => {
       animationFrameRef.current = requestAnimationFrame(animate);
@@ -160,17 +187,47 @@ export default function BellInspection() {
     };
     window.addEventListener("resize", handleResize);
 
-    return () => {
+    const cleanup = () => {
       window.removeEventListener("resize", handleResize);
       cancelAnimationFrame(animationFrameRef.current);
+      if (pickerRef.current) {
+        pickerRef.current.dispose();
+      }
       controls.dispose();
-      picker.dispose();
+      if (bellDataRef.current) {
+        const oldGroup = bellDataRef.current.group;
+        oldGroup.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.geometry.dispose();
+            const mat = obj.material as THREE.Material | THREE.Material[];
+            if (Array.isArray(mat)) {
+              mat.forEach((m) => m.dispose());
+            } else {
+              mat.dispose();
+            }
+          }
+        });
+        scene.remove(oldGroup);
+      }
       renderer.dispose();
       if (containerRef.current && renderer.domElement) {
         containerRef.current.removeChild(renderer.domElement);
       }
     };
+
+    (window as unknown as { __rebuildBellMesh: (mode: InspectionMode) => void }).__rebuildBellMesh =
+      rebuildBellMesh;
+
+    return cleanup;
   }, []);
+
+  useEffect(() => {
+    const fn = (window as unknown as { __rebuildBellMesh?: (mode: InspectionMode) => void })
+      .__rebuildBellMesh;
+    if (fn) {
+      fn(inspectionMode);
+    }
+  }, [inspectionMode]);
 
   const handleQuadrantClick = (quadrant: QuadrantId) => {
     if (pickerRef.current) {
@@ -214,6 +271,28 @@ export default function BellInspection() {
         <div className="p-4 border-b border-[#2a2a5a]">
           <h1 className="text-lg font-bold text-[#e0e0e0]">钟体壁厚象限着色检视</h1>
           <p className="text-xs text-[#8892b0] mt-1">传统铸钟工坊检修间</p>
+          <div className="mt-3 flex rounded-lg overflow-hidden border border-[#2a2a5a]">
+            <button
+              onClick={() => setInspectionMode("pass")}
+              className={`flex-1 py-1.5 text-xs font-medium transition-colors ${
+                inspectionMode === "pass"
+                  ? "bg-green-700 text-white"
+                  : "bg-[#1a1a3a] text-[#8892b0] hover:bg-[#252550]"
+              }`}
+            >
+              ✓ 合格场景
+            </button>
+            <button
+              onClick={() => setInspectionMode("defect")}
+              className={`flex-1 py-1.5 text-xs font-medium transition-colors ${
+                inspectionMode === "defect"
+                  ? "bg-red-700 text-white"
+                  : "bg-[#1a1a3a] text-[#8892b0] hover:bg-[#252550]"
+              }`}
+            >
+              ! 含缺陷演示
+            </button>
+          </div>
         </div>
 
         <div className="p-4 border-b border-[#2a2a5a]">
